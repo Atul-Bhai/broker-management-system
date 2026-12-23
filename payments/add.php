@@ -1,0 +1,688 @@
+<?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
+require_once __DIR__ . '/../config/database.php';
+if (file_exists(__DIR__ . '/../config/helpers.php')) {
+    require_once __DIR__ . '/../config/helpers.php';
+}
+
+$cssFile = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'css' . DIRECTORY_SEPARATOR . 'primenest-style.css';
+$cssVer  = file_exists($cssFile) ? (string)filemtime($cssFile) : '20261130';
+
+if (!function_exists('e')) {
+    function e($value): string {
+        return htmlspecialchars((string)$value, ENT_QUOTES, 'UTF-8');
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| ADMIN AUTHENTICATION
+|--------------------------------------------------------------------------
+*/
+
+if (!isset($_SESSION["admin_id"])) {
+    header("Location: ../admin/login.php");
+    exit;
+}
+
+$conn = isset($conn) ? $conn : (isset($mysqli) ? $mysqli : null);
+
+$partners = function_exists('pn_partners') ? pn_partners() : [
+    ["name" => "Atul Baghel", "role" => "Founder & Managing Partner", "phone" => "9638350798", "raw" => "919638350798"],
+    ["name" => "Sumit Sharma", "role" => "Partner", "phone" => "8140189202", "raw" => "918140189202"],
+    ["name" => "Kanhaiya Patel", "role" => "Partner", "phone" => "88662 57719", "raw" => "918866257719"],
+];
+
+/*
+|--------------------------------------------------------------------------
+| LOAD DEALS
+|--------------------------------------------------------------------------
+*/
+
+$deals = [];
+$sql = "
+    SELECT
+        d.id,
+        d.deal_amount,
+        d.deal_date,
+        d.status,
+        p.title AS property_title,
+        u.name AS broker_name
+    FROM deals d
+    LEFT JOIN properties p ON d.property_id = p.id
+    LEFT JOIN brokers b ON d.broker_id = b.id
+    LEFT JOIN users u ON b.user_id = u.id
+    ORDER BY d.id DESC
+";
+$result = $conn ? @$conn->query($sql) : false;
+if ($result) {
+    while ($row = $result->fetch_assoc()) {
+        $deals[] = $row;
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| LOAD CLIENTS
+|--------------------------------------------------------------------------
+*/
+
+$clients = [];
+$sql = "
+    SELECT
+        c.id,
+        u.name,
+        u.email
+    FROM clients c
+    LEFT JOIN users u ON c.user_id = u.id
+    ORDER BY u.name ASC
+";
+$result = $conn ? @$conn->query($sql) : false;
+if ($result) {
+    while ($row = $result->fetch_assoc()) {
+        $clients[] = $row;
+    }
+}
+
+/*
+|--------------------------------------------------------------------------
+| FORM SUBMISSION
+|--------------------------------------------------------------------------
+*/
+
+$error = "";
+
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    $deal_id        = (int) ($_POST["deal_id"] ?? 0);
+    $client_id      = (int) ($_POST["client_id"] ?? 0);
+    $amount         = trim($_POST["amount"] ?? "");
+    $payment_date   = trim($_POST["payment_date"] ?? "");
+    $payment_method = trim($_POST["payment_method"] ?? "");
+    $transaction_id = trim($_POST["transaction_id"] ?? "");
+    $status         = trim($_POST["status"] ?? "pending");
+
+    if ($deal_id <= 0) {
+        $error = "Please select a deal.";
+    } elseif ($client_id <= 0) {
+        $error = "Please select a client.";
+    } elseif ($amount === "" || !is_numeric($amount) || (float)$amount <= 0) {
+        $error = "Please enter a valid payment amount.";
+    } elseif ($payment_date === "") {
+        $error = "Please select payment date.";
+    } elseif ($payment_method === "") {
+        $error = "Please select payment method.";
+    } elseif (!in_array($status, ["paid", "pending"], true)) {
+        $error = "Invalid payment status.";
+    } elseif (!$conn) {
+        $error = "Database connection is unavailable.";
+    }
+
+    if ($error === "") {
+        $dateObject = DateTime::createFromFormat("Y-m-d", $payment_date);
+        if (!$dateObject || $dateObject->format("Y-m-d") !== $payment_date) {
+            $error = "Please enter a valid payment date.";
+        }
+    }
+
+    if ($error === "") {
+        $chkDeal = $conn->prepare("SELECT id FROM deals WHERE id = ? LIMIT 1");
+        if ($chkDeal) {
+            $chkDeal->bind_param("i", $deal_id);
+            $chkDeal->execute();
+            if ($chkDeal->get_result()->num_rows === 0) {
+                $error = "Selected deal does not exist.";
+            }
+            $chkDeal->close();
+        }
+    }
+
+    if ($error === "") {
+        $chkClient = $conn->prepare("SELECT id FROM clients WHERE id = ? LIMIT 1");
+        if ($chkClient) {
+            $chkClient->bind_param("i", $client_id);
+            $chkClient->execute();
+            if ($chkClient->get_result()->num_rows === 0) {
+                $error = "Selected client does not exist.";
+            }
+            $chkClient->close();
+        }
+    }
+
+    if ($error === "") {
+        $amountVal = (float)$amount;
+
+        $stmt = $conn->prepare("
+            INSERT INTO payments
+            (
+                deal_id,
+                client_id,
+                amount,
+                payment_date,
+                payment_method,
+                transaction_id,
+                status
+            )
+            VALUES
+            (
+                ?,
+                ?,
+                ?,
+                ?,
+                ?,
+                ?,
+                ?
+            )
+        ");
+
+        if ($stmt) {
+            $stmt->bind_param(
+                "iidssss",
+                $deal_id,
+                $client_id,
+                $amountVal,
+                $payment_date,
+                $payment_method,
+                $transaction_id,
+                $status
+            );
+
+            if ($stmt->execute()) {
+                $stmt->close();
+                header("Location: index.php?success=payment_added");
+                exit;
+            } else {
+                $error = "Payment could not be added. " . $stmt->error;
+            }
+
+            $stmt->close();
+        } else {
+            $error = "Database error: " . $conn->error;
+        }
+    }
+}
+?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Add Payment | PrimeNest Realty</title>
+    <link rel="stylesheet" href="../assets/css/primenest-style.css?v=<?= e($cssVer) ?>">
+    <style>
+        *, *::before, *::after {
+            box-sizing: border-box;
+        }
+
+        html {
+            font-size: 18px;
+        }
+
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            max-width: 100%;
+            overflow-x: hidden;
+            font-family: 'Plus Jakarta Sans', 'Segoe UI', Arial, Helvetica, sans-serif;
+            background: #faf9f6;
+            color: #0f172a;
+            font-size: 1.05rem;
+            line-height: 1.65;
+            min-height: 100vh;
+        }
+
+        a {
+            text-decoration: none;
+            color: inherit;
+        }
+
+        .header {
+            width: 100%;
+            background: radial-gradient(circle at 80% 15%, rgba(197, 155, 39, 0.22) 0%, transparent 50%),
+                        linear-gradient(125deg, #071a3d 0%, #0b192c 60%, #13294b 100%);
+            color: white;
+            padding: 24px clamp(18px, 3.5vw, 48px);
+            border-bottom: 3px solid #c59b27;
+            box-shadow: 0 10px 28px rgba(7, 26, 61, 0.2);
+        }
+
+        .header-inner {
+            width: 100%;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 18px;
+            flex-wrap: wrap;
+        }
+
+        .header-left {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            flex-wrap: wrap;
+        }
+
+        .back-history-btn {
+            color: white;
+            background: rgba(255, 255, 255, .14);
+            padding: 9px 16px;
+            border-radius: 9px;
+            font-size: 0.96rem;
+            font-weight: 700;
+            border: 1px solid rgba(224, 186, 76, 0.45);
+            cursor: pointer;
+        }
+
+        .back-history-btn:hover {
+            background: #c59b27;
+            color: #071a3d;
+        }
+
+        .brand h1 {
+            margin: 0;
+            font-family: 'Cormorant Garamond', Georgia, serif;
+            font-size: clamp(30px, 3.8vw, 42px);
+            font-weight: 800;
+            line-height: 1.1;
+        }
+
+        .brand p {
+            margin: 4px 0 0;
+            color: #fde68a;
+            font-size: 1rem;
+            font-weight: 600;
+        }
+
+        .header-actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .back-btn {
+            color: #071a3d;
+            background: linear-gradient(135deg, #e0ba4c 0%, #c59b27 100%);
+            padding: 10px 18px;
+            border-radius: 9px;
+            font-size: 0.96rem;
+            font-weight: 700;
+            transition: .2s;
+        }
+
+        .container {
+            width: 100%;
+            max-width: 100%;
+            padding: 32px clamp(18px, 3.5vw, 48px) 54px;
+        }
+
+        .card {
+            background: white;
+            padding: 32px;
+            border-radius: 20px;
+            box-shadow: 0 12px 35px rgba(11, 25, 44, .08);
+            border: 1px solid rgba(197, 155, 39, 0.25);
+            width: 100%;
+        }
+
+        .card-header {
+            margin-bottom: 24px;
+        }
+
+        .card-header h2 {
+            margin: 0 0 6px;
+            font-family: 'Cormorant Garamond', Georgia, serif;
+            font-size: clamp(28px, 3.6vw, 38px);
+            font-weight: 800;
+            color: #0b192c;
+        }
+
+        .card-header p {
+            margin: 0;
+            color: #475569;
+            font-size: 1.02rem;
+        }
+
+        .error {
+            background: #fef2f2;
+            color: #991b1b;
+            border: 1px solid #fca5a5;
+            padding: 14px 17px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            font-size: 1rem;
+            font-weight: 700;
+        }
+
+        .form-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(255px, 1fr));
+            gap: 20px;
+        }
+
+        .form-group {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .form-group.full {
+            grid-column: 1 / -1;
+        }
+
+        label {
+            font-size: 1rem;
+            font-weight: 700;
+            margin-bottom: 7px;
+            color: #1e293b;
+        }
+
+        .required {
+            color: #dc2626;
+        }
+
+        input, select {
+            width: 100%;
+            padding: 13px 15px;
+            border: 1px solid #cbd5e1;
+            border-radius: 10px;
+            background: #fdfcfb;
+            color: #0f172a;
+            font-size: 1.02rem;
+            outline: none;
+            transition: .2s;
+        }
+
+        input:focus, select:focus {
+            border-color: #c59b27;
+            background: #ffffff;
+            box-shadow: 0 0 0 3px rgba(197, 155, 39, 0.16);
+        }
+
+        input::placeholder {
+            color: #64748b;
+        }
+
+        .help {
+            margin-top: 6px;
+            color: #64748b;
+            font-size: 0.92rem;
+        }
+
+        .deal-info {
+            background: #faf9f6;
+            border: 1px solid rgba(197, 155, 39, 0.35);
+            border-left: 4px solid #c59b27;
+            padding: 16px 20px;
+            border-radius: 12px;
+            margin-top: 6px;
+            color: #334155;
+            font-size: 1rem;
+            line-height: 1.65;
+        }
+
+        .deal-info strong {
+            color: #0b192c;
+        }
+
+        .actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 12px;
+            flex-wrap: wrap;
+            margin-top: 28px;
+            padding-top: 22px;
+            border-top: 1px solid #e2e8f0;
+        }
+
+        .btn {
+            display: inline-block;
+            border: none;
+            padding: 13px 24px;
+            border-radius: 10px;
+            font-size: 1.02rem;
+            font-weight: 700;
+            cursor: pointer;
+            transition: .2s;
+        }
+
+        .btn-cancel {
+            background: #e2e8f0;
+            color: #0b192c;
+        }
+
+        .btn-cancel:hover {
+            background: #cbd5e1;
+        }
+
+        .btn-save {
+            background: linear-gradient(135deg, #0b192c 0%, #13294b 100%);
+            border: 1px solid rgba(224, 186, 76, 0.45);
+            color: white;
+        }
+
+        .btn-save:hover:not(:disabled) {
+            background: linear-gradient(135deg, #c59b27 0%, #9a7414 100%);
+            transform: translateY(-2px);
+        }
+
+        .btn-save:disabled {
+            opacity: 0.55;
+            cursor: not-allowed;
+        }
+
+        .notice {
+            background: #fff7ed;
+            color: #9a3412;
+            border: 1px solid #fed7aa;
+            padding: 14px 17px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            font-size: 1rem;
+            font-weight: 600;
+        }
+
+        .partners-box {
+            margin-top: 26px;
+            background: white;
+            padding: 22px;
+            border-radius: 16px;
+            border: 1px solid rgba(197, 155, 39, 0.28);
+            box-shadow: 0 8px 24px rgba(11, 25, 44, .05);
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+            gap: 18px;
+        }
+
+        .partner-card strong {
+            display: block;
+            color: #0b192c;
+            font-size: 1.12rem;
+            font-weight: 800;
+        }
+
+        .partner-card small {
+            display: block;
+            color: #475569;
+            margin: 4px 0 6px;
+            font-size: 0.95rem;
+        }
+
+        .partner-card a {
+            color: #9a7414;
+            font-weight: 700;
+            font-size: 1.02rem;
+        }
+    </style>
+</head>
+<body>
+
+<header class="header">
+    <div class="header-inner">
+        <div class="header-left">
+            <button type="button" class="back-history-btn" onclick="if(history.length>1){history.back();}else{location.href='index.php';}">← Back</button>
+            <div class="brand">
+                <h1>PrimeNest Realty</h1>
+                <p>Real Estate Management System</p>
+            </div>
+        </div>
+
+        <div class="header-actions">
+            <a href="index.php" class="back-btn">← Back to Payments</a>
+            <a href="../admin/dashboard.php" class="back-btn">Dashboard</a>
+        </div>
+    </div>
+</header>
+
+<div class="container">
+    <div class="card">
+        <div class="card-header">
+            <h2>Add Payment</h2>
+            <p>Record a payment received for a real estate deal.</p>
+        </div>
+
+        <?php if ($error !== ""): ?>
+            <div class="error">⚠️ <?= e($error) ?></div>
+        <?php endif; ?>
+
+        <?php if (count($deals) === 0): ?>
+            <div class="notice">⚠️ No deals are available. Please create a deal before adding a payment.</div>
+        <?php endif; ?>
+
+        <?php if (count($clients) === 0): ?>
+            <div class="notice">⚠️ No clients are available. Please create a client before adding a payment.</div>
+        <?php endif; ?>
+
+        <form method="POST" action="">
+            <div class="form-grid">
+                <div class="form-group">
+                    <label for="deal_id">Deal <span class="required">*</span></label>
+                    <select name="deal_id" id="deal_id" required>
+                        <option value="">-- Select Deal --</option>
+                        <?php foreach ($deals as $deal): ?>
+                            <?php $selDeal = ((int)($_POST["deal_id"] ?? 0) === (int)($deal["id"] ?? 0)) ? "selected" : ""; ?>
+                            <option value="<?= (int)($deal["id"] ?? 0) ?>" <?= $selDeal ?>>
+                                <?= e($deal["property_title"] ?? "Property") ?>
+- ₹<?= number_format((float)($deal["deal_amount"] ?? 0), 2) ?>
+- Deal #<?= (int)($deal["id"] ?? 0) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                    <div class="help">Select the deal for this payment.</div>
+                </div>
+
+                <div class="form-group">
+                    <label for="client_id">Client <span class="required">*</span></label>
+                    <select name="client_id" id="client_id" required>
+                        <option value="">-- Select Client --</option>
+                        <?php foreach ($clients as $client): ?>
+                            <?php $selClient = ((int)($_POST["client_id"] ?? 0) === (int)($client["id"] ?? 0)) ? "selected" : ""; ?>
+                            <option value="<?= (int)($client["id"] ?? 0) ?>" <?= $selClient ?>>
+                                <?= e($client["name"] ?? "Client") ?>
+                                <?php if (!empty($client["email"])) { echo " - " . e($client["email"]); } ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                    <div class="help">Select the client who made the payment.</div>
+                </div>
+
+                <div class="form-group">
+                    <label for="amount">Payment Amount <span class="required">*</span></label>
+                    <input
+                        type="number"
+                        name="amount"
+                        id="amount"
+                        step="0.01"
+                        min="0.01"
+                        placeholder="Enter payment amount"
+                        value="<?= e($_POST["amount"] ?? "") ?>"
+                        required
+                    >
+                    <div class="help">Enter the amount received.</div>
+                </div>
+
+                <div class="form-group">
+                    <label for="payment_date">Payment Date <span class="required">*</span></label>
+                    <input
+                        type="date"
+                        name="payment_date"
+                        id="payment_date"
+                        value="<?= e($_POST["payment_date"] ?? date("Y-m-d")) ?>"
+                        required
+                    >
+                    <div class="help">Date on which payment was received.</div>
+                </div>
+
+                <div class="form-group">
+                    <label for="payment_method">Payment Method <span class="required">*</span></label>
+                    <select name="payment_method" id="payment_method" required>
+                        <option value="">-- Select Method --</option>
+                        <?php
+                        $methods = ["Cash", "Bank Transfer", "UPI", "Cheque", "Credit Card", "Debit Card", "Other"];
+                        foreach ($methods as $m):
+                        ?>
+                            <option value="<?= e($m) ?>" <?= (($_POST["payment_method"] ?? "") === $m) ? "selected" : "" ?>>
+                                <?= e($m) ?>
+                            </option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+
+                <div class="form-group">
+                    <label for="transaction_id">Transaction ID</label>
+                    <input
+                        type="text"
+                        name="transaction_id"
+                        id="transaction_id"
+                        maxlength="100"
+                        placeholder="Optional transaction/reference ID"
+                        value="<?= e($_POST["transaction_id"] ?? "") ?>"
+                    >
+                    <div class="help">Optional for cash payments.</div>
+                </div>
+
+                <div class="form-group">
+                    <label for="status">Payment Status <span class="required">*</span></label>
+                    <select name="status" id="status" required>
+                        <option value="pending" <?= (($_POST["status"] ?? "pending") === "pending") ? "selected" : "" ?>>Pending</option>
+                        <option value="paid" <?= (($_POST["status"] ?? "") === "paid") ? "selected" : "" ?>>Paid</option>
+                    </select>
+                </div>
+
+                <div class="form-group full">
+                    <div class="deal-info">
+                        💡 <strong>Payment Information</strong><br>
+                        Make sure the selected deal and client are correct before saving the payment.<br>
+                        Payment records will automatically appear on the Payments dashboard after saving.
+                    </div>
+                </div>
+            </div>
+
+            <div class="actions">
+                <a href="index.php" class="btn btn-cancel">Cancel</a>
+                <button
+                    type="submit"
+                    class="btn btn-save"
+                    <?php if (count($deals) === 0 || count($clients) === 0) { echo "disabled"; } ?>
+                >
+                    💾 Save Payment
+                </button>
+            </div>
+        </form>
+    </div>
+
+    <div class="partners-box">
+        <?php foreach ($partners as $p): ?>
+            <?php $cleanPhone = preg_replace('/\D+/', '', (string)($p["raw"] ?? $p["phone"] ?? "")); ?>
+            <div class="partner-card">
+                <strong><?= e($p["name"] ?? "") ?></strong>
+                <small><?= e($p["role"] ?? "") ?></small>
+                <a href="tel:<?= e($cleanPhone) ?>">📞 <?= e($p["phone"] ?? "") ?></a>
+            </div>
+        <?php endforeach; ?>
+    </div>
+</div>
+
+</body>
+</html>
